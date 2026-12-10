@@ -1,61 +1,59 @@
+"""Solves the relaxed cut-generating problem (RCGP, an LP) for the points Z found so far to obtain a hyperplane."""
 import numpy as np
-from docplex.mp.model import Model
+import cplex
 import time
 import global_vars
-    
+from diagnostics import solver_call, RCGP
+
+
 def generate_DC(self, Z):
+    # Z only grows within one DC computation; a call with an empty Z starts a new computation
     self.Z = Z
-    
-    self.plane = Model()
-    
-    self.plane.parameters.timelimit = max(0, self.get_end_time() - self.get_time()) 
-    self.plane.parameters.parallel = 1
-    self.plane.parameters.threads = 1
-    
-    def add_plane_vars(self):
-        self.alpha = self.plane.continuous_var_list(keys = self.x_len, lb =-np.infty)
-        self.beta = self.plane.continuous_var_list(keys = self.y_len, lb = -np.infty)
-        self.tau = self.plane.continuous_var(lb = -np.infty)
-        
-    def add_plane_constrs(self):   
-        ### 1-NORM
-        self.plane.add_constraint(self.plane.sum(self.plane.abs(self.alpha[i]) for i in range(self.x_len)) + self.plane.sum(self.plane.abs(self.beta[i]) for i in range(self.y_len)) + self.plane.abs(self.tau) <= 1)
-       
-        def hyperplane(x,y):
-            # alpha x + beta y - tau
-            return(self.plane.scal_prod([self.alpha[i] for i in range(self.x_len)], [x[i] for i in range(self.x_len)]) + self.plane.scal_prod([self.beta[i] for i in range(self.y_len)], [y[i] for i in range(self.y_len)]) - self.tau)
-        self.hyperplane = hyperplane
-        
-        for i in range(len(self.Z)):
-            self.plane.add_constraint(self.hyperplane(self.Z[i][:self.x_len], self.Z[i][self.x_len:]) <= 0)
-       
-    def add_plane_obj(self):       
-       self.plane.set_objective('max', self.plane.scal_prod([self.alpha[i] for i in range(self.x_len)], [self.x_j[i] for i in range(self.x_len)]) + self.plane.scal_prod([self.beta[i] for i in range(self.y_len)], [self.y_j[i] for i in range(self.y_len)]) - self.tau)
-       
-    def solve_plane(self):  
-        self.plane.solve()
-        
-        # store the optimal plane coefficients in lists
-        self.alpha_opt = np.zeros(self.x_len)
-        for i in range(self.x_len):
-            self.alpha_opt[i] = self.alpha[i].solution_value
-            
-        self.beta_opt = np.zeros(self.y_len)
-        for i in range(self.y_len):
-            self.beta_opt[i] = self.beta[i].solution_value
-            
-        self.tau_opt = self.tau.solution_value    
-    
-    cgp_model_start_time = time.time() 
+
+    cgp_model_start_time = time.time()
     if time.time() >= global_vars.end_time:
         self.abort()
-        
-    add_plane_vars(self)
-    add_plane_constrs(self)
-    add_plane_obj(self)
+        self.aborted = True
+        return None, self.Z
+
+    n = self.plane_n
+    if len(self.Z) == 0:
+        # new DC computation: objective alpha^T x_j + beta^T y_j - tau, no rows for points of Z
+        if self.plane.linear_constraints.get_num() > 1:
+            self.plane.linear_constraints.delete(1, self.plane.linear_constraints.get_num() - 1)
+        self.plane_rows_added = 0
+        obj = np.concatenate([self.x_j, self.y_j, [-1.0]])
+        self.plane.objective.set_linear([(i, float(obj[i])) for i in range(n)] + [(n + i, -float(obj[i])) for i in range(n)])
+
+    # rows of the new points of Z: alpha^T x' + beta^T y' - tau <= 0
+    rows = []
+    for k in range(self.plane_rows_added, len(self.Z)):
+        z = np.concatenate([np.asarray(self.Z[k], dtype=float), [-1.0]])
+        nz = np.flatnonzero(z)
+        rows.append(cplex.SparsePair(ind=nz.tolist() + (n + nz).tolist(), val=z[nz].tolist() + (-z[nz]).tolist()))
+    if rows:
+        self.plane.linear_constraints.add(lin_expr=rows, senses='L' * len(rows), rhs=[0.0] * len(rows))
+    self.plane_rows_added = len(self.Z)
+    self.plane.parameters.timelimit.set(max(0, self.get_end_time() - self.get_time()))
     global_vars.cgp_model_time += time.time() - cgp_model_start_time
+
     cgp_solve_start_time = time.time()
-    solve_plane(self)  
+    with solver_call(RCGP, self.plane):
+        self.plane.solve()
+    status = self.plane.solution.get_status()
     global_vars.cgp_solve_time += time.time() - cgp_solve_start_time
-    
-    return([self.alpha_opt, self.beta_opt, self.tau_opt], self.Z)
+
+    if status != self.plane.solution.status.optimal:
+        if self.get_time() >= self.get_end_time():
+            self.abort()
+            self.aborted = True
+        # no optimal hyperplane (numerical trouble): the caller falls back to an INGC
+        return None, self.Z
+
+    v = np.array(self.plane.solution.get_values())
+    coefficients = v[:n] - v[n:]
+    self.alpha_opt = coefficients[:self.x_len]
+    self.beta_opt = coefficients[self.x_len:self.x_len + self.y_len]
+    self.tau_opt = coefficients[-1]
+
+    return [self.alpha_opt, self.beta_opt, self.tau_opt], self.Z

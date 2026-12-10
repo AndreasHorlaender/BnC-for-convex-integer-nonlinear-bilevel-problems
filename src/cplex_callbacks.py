@@ -1,4 +1,6 @@
+"""CPLEX callbacks: lazy constraints (bilevel-feasibility check and cuts), branching (cut inheritance), and incumbent posting."""
 import time
+import weakref
 
 from cplex.callbacks import LazyConstraintCallback
 from cplex.callbacks import BranchCallback
@@ -7,116 +9,101 @@ from cplex.callbacks import HeuristicCallback
 from subproblem_modeler import get_data
 from subproblem_modeler import build_lower_level
 from subproblem_modeler import build_scoop_problem
+from subproblem_modeler import build_cut_generating_problem
 from subproblem_modeler import build_CVP_model
-from subproblem_modeler import build_snp_model
-from subproblem_modeler import build_refinement_model
 
 from get_node_info import get_node_info
-from modify_cut_list import modify_cut_list
 from handle_node_solution import cut_procedure
 import global_vars
+import diagnostics
+
 
 class update_incumbent_callback(HeuristicCallback):
+    # posts the best bilevel-feasible point found by the lazy callback
+
     def __init__(self, env):
         HeuristicCallback.__init__(self, env)
-        
+
     def __call__(self):
         if global_vars.found_new_bil_feas_point:
-            if global_vars.bil_feas_UL_obj_val <= global_vars.inc_obj_val - 1e-5:
+            incumbent = global_vars.inc_obj_val
+            if self.has_incumbent():
+                incumbent = min(incumbent, self.get_incumbent_objective_value())
+            if global_vars.bil_feas_UL_obj_val <= incumbent - global_vars.EPS_INCUMBENT_IMPROVE:
                 global_vars.inc_obj_val = global_vars.bil_feas_UL_obj_val
                 self.set_solution([global_vars.var_names, global_vars.bil_feas_point])
-                
-        global_vars.found_new_bil_feas_point = False # prevents the update from appearing in every single node       
 
-class snp_callback(BranchCallback):
+        global_vars.found_new_bil_feas_point = False
+
+
+class branch_callback(BranchCallback):
+    # recreates the CPLEX branches with the node data, so that the children inherit the cuts
+
     def __init__(self, env):
         BranchCallback.__init__(self, env)
-        
+
     def __call__(self):
-        #track node depth
-        global_vars.previous_node_depth = global_vars.current_node_depth
-        global_vars.current_node_depth = self.get_current_node_depth()
-        self.depth = self.get_current_node_depth()
-        if self.get_num_branches() >= 2:
-            global_vars.parent_node_bounds = [self.get_lower_bounds(), self.get_upper_bounds()]
-           
-        if global_vars.prune_sibling_node:
-            x_len = len(global_vars.x_node_bounds_prune)
-            y_len = len(global_vars.y_node_bounds_prune)
-            
-            self.x_node_bounds2 = []
-            for i in range(x_len):
-                self.x_node_bounds2.append([self.get_lower_bounds("x_" + str(i)), self.get_upper_bounds("x_" + str(i))])
-               
-            self.y_node_bounds2 = []
-            for i in range(y_len):
-                self.y_node_bounds2.append([self.get_lower_bounds("y_" + str(i)), self.get_upper_bounds("y_" + str(i))])
-                
-                
-            if all(self.x_node_bounds2[i][0] >= global_vars.x_node_bounds_prune[i][0] for i in range(x_len)) and all(self.x_node_bounds2[i][1] <= global_vars.x_node_bounds_prune[i][1] for i in range(x_len)) and all(self.y_node_bounds2[i][0] >= global_vars.y_node_bounds_prune[i][0] for i in range(y_len)) and all(self.y_node_bounds2[i][1] <= global_vars.y_node_bounds_prune[i][1] for i in range(y_len)):
-                # then we are now in the sibling node of the previous node  
-                self.prune()
-                global_vars.number_of_sibling_prunes += 1
-                    
-        global_vars.prune_sibling_node = False
+        if not global_vars.use_only_INGCs:
+            cut_ids = node_data_of(self)
+            for k in range(self.get_num_branches()):
+                self.make_cplex_branch(k, node_data=cut_ids)
+
+
+def node_data_of(callback):
+    # node data: ids of the cuts valid at the node
+    data = callback.get_node_data()
+    return data if data is not None else ()
+
 
 class my_callback(LazyConstraintCallback):
+    # at every integer node solution: bilevel-feasibility check and, if infeasible, a disjunctive cut or an INGC
+
     def __init__(self, env):
         LazyConstraintCallback.__init__(self, env)
-       
+
     def read_info(self, packed_data):
         self.packed_data = packed_data
-        self.cuts = []
-        self.old_x_node_bounds = []
-        self.old_y_node_bounds = []
-        self.old_x_bin_node_bounds = []
-        if not global_vars.use_INGC_only_on_x:
-            self.old_y_bin_node_bounds = []
-        
+        self.next_cut_id = 0
+        self.cut_pool = {}    # cut id -> Cut_Entry
+        diagnostics.callback = weakref.ref(self)
+
         self.number_of_DC = 0
         self.number_of_INGC = 0
         self.nodes_pruned = 0
-        self.sibling_nodes_pruned = 0
-        
-        self.b_len = self.packed_data[3]
-        
+
     def build_models(self):
         get_data(self)
-        build_lower_level(self) 
+        build_lower_level(self)
         if not global_vars.use_only_INGCs:
-            build_scoop_problem(self)
+            if global_vars.use_scoop:
+                build_scoop_problem(self)
+            build_cut_generating_problem(self)
             build_CVP_model(self)
-            if global_vars.use_sibling_node_pruning:
-                build_snp_model(self)
-        if global_vars.use_refinement_procedure:
-            build_refinement_model(self)
-            
+
     def return_info(self):
-        return self.number_of_DC, self.number_of_INGC, self.nodes_pruned, self.sibling_nodes_pruned
-        
+        return self.number_of_DC, self.number_of_INGC, self.nodes_pruned
+
     def __call__(self):
         if global_vars.end_time == None:
             global_vars.end_time = self.get_end_time()
-            
+
         cb_start_time = time.time()
-        if self.get_solution_source() == 111: # then the point is actually a node solution
-        # see https://www.ibm.com/docs/en/icos/20.1.0?topic=classes-cplexcallbackssolutionsource
-             
-            #track node depth
-            global_vars.previous_node_depth = global_vars.current_node_depth
+        global_vars.in_callback = True
+        self.aborted = False  # set when abort() is called (time limit)
+        if self.get_solution_source() == 111:  # the point is a node solution
             global_vars.current_node_depth = self.get_current_node_depth()
+            if global_vars.diagnose:
+                global_vars.current_node_number = self.get_num_nodes()
             node_info_start_time = time.time()
             get_node_info(self)
             global_vars.node_info_time += time.time() - node_info_start_time
-            
-            
-            if global_vars.quad_ll_cnstr:
-                if self.get_quadratic_slacks()[0] >= -1e-3:
-                    # we have an integer feasible point which also satisfies all constraints of the model ?????
-                    modify_cut_list(self)
-                    cut_procedure(self) 
-            else:
-                modify_cut_list(self)
-                cut_procedure(self) 
-                    
-        global_vars.cb_time += time.time() - cb_start_time    
+
+            if self.quad_slack >= -global_vars.EPS_QUAD_SLACK:
+                if not global_vars.use_only_INGCs:
+                    # cuts valid at this node (Theta of the subproblems)
+                    self.node_data = node_data_of(self)
+                    self.theta_cuts = [self.cut_pool[i] for i in self.node_data]
+                cut_procedure(self)
+
+        global_vars.in_callback = False
+        global_vars.cb_time += time.time() - cb_start_time

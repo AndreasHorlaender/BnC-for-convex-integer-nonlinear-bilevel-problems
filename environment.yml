@@ -1,0 +1,12 @@
+name: bnc
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.12,<3.15
+  - numpy>=1.24
+  - scipy>=1.10
+  - pandas>=2.0
+  - pip
+  - pip:
+      - cplex>=22.2
+      - gurobipy>=13

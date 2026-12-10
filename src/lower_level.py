@@ -1,165 +1,126 @@
+"""Solves the lower level at the node solution (bilevel-feasibility check) and offers bilevel-feasible points as incumbents."""
 import numpy as np
 import time
-from docplex.mp.model import Model
-from refinement_procedure import refinement_procedure
+from cplex._internal import _constants as cpx_cst
+from subproblem_modeler import ll_objective
 import global_vars
-from docplex.mp.model_reader import read_model
+from diagnostics import solve_with_retry, LOWER_LEVEL
+
+LL_OPTIMAL_STATUSES = (cpx_cst.CPXMIP_OPTIMAL, cpx_cst.CPXMIP_OPTIMAL_TOL, cpx_cst.CPXMIP_OPTIMAL_INFEAS)
+TIME_LIMIT_STATUSES = (cpx_cst.CPXMIP_TIME_LIM_FEAS, cpx_cst.CPXMIP_TIME_LIM_INFEAS)
+MEMORY_LIMIT_STATUSES = (cpx_cst.CPXMIP_MEM_LIM_FEAS, cpx_cst.CPXMIP_MEM_LIM_INFEAS)
 
 
-def modify_LL_constrs(self):  
-    self.ll.parameters.timelimit = max(0, self.get_end_time() - self.get_time()) 
-    #print("LL")
-    #### DOcplexException: CPLEX cannot modify quadratic constraint
-    #### -> build the quadratic constraint from scratch
-    if global_vars.first_cnstr_quad:
-        for i in range(self.b_len):
-            rhs_i = self.b[i] - np.dot(self.C[i], self.x_j)
-            if i >= 1:
-                # modify linear cnstrs
-                self.ll.get_constraint_by_name("ll_lin_cnstr"+str(i)).rhs=rhs_i
-            else:
-                if global_vars.quad_ll_cnstr:
-                    # add quad cnstr
-                    self.ll.add_constraint(self.ll.scal_prod([self.y_ll[j] for j in range(self.y_len)], [self.D[0][j] for j in range(self.y_len)]) 
-                                           +  0.5 * (self.y_ll @ self.Q_cnstr @ self.y_ll) <= rhs_i, ctname="ll_quad_cnstr") 
-                else:
-                    # if we have no quad cnstr, the var first_cnstr_quad is set to True so that we only have to modify 1 part of the code
-                    self.ll.add_constraint(self.ll.scal_prod([self.y_ll[j] for j in range(self.y_len)], [self.D[0][j] for j in range(self.y_len)]) 
-                                           <= rhs_i, ctname="ll_quad_cnstr") 
-    else:
-        for i in range(self.b_len):
-            rhs_i = self.b[i] - np.dot(self.C[i], self.x_j)
-            if i <= self.b_len-2:
-                # modify linear cnstrs
-                self.ll.get_constraint_by_name("ll_lin_cnstr"+str(i)).rhs=rhs_i
-            else:
-                # add quad cnstr
-                self.ll.add_constraint(self.ll.scal_prod([self.y_ll[j] for j in range(self.y_len)], [self.D[self.b_len-1][j] for j in range(self.y_len)]) 
-                                       +  0.5 * (self.y_ll @ self.Q_cnstr @ self.y_ll) <= rhs_i, ctname="ll_quad_cnstr")             
-             
-       
-def store_bilevel_feasible_point(self):
+def modify_LL_constrs(self):
+    self.ll.parameters.timelimit.set(max(0, self.get_end_time() - self.get_time()))
+    # x_j only enters the right-hand sides; the quadratic row via the bounds of r
+    rhs = self.b - self.C @ self.x_j
+    if self.ll_lin_rows:
+        self.ll.linear_constraints.set_rhs([(k, float(rhs[i])) for k, i in enumerate(self.ll_lin_rows)])
+    if self.has_quad_cnstr:
+        r = float(rhs[self.quad_row])
+        self.ll.variables.set_lower_bounds(self.r_ll, r)
+        self.ll.variables.set_upper_bounds(self.r_ll, r)
+    self.ll.MIP_starts.delete()
+    self.ll.solution.pool.delete()
+
+
+def store_bilevel_feasible_point(self, ll_entry):
+    # offer a bilevel-feasible point (x_j, y_bf) to the heuristic callback; it is posted there if it improves the incumbent
     found_bilevel_feas_point = False
-    ll_obj_at_y_j = self.d_y @ self.y_j + 0.5 * (self.y_j @ self.Q_obj @ self.y_j)
     self.x_bf = self.x_j
     self.y_bf = []
-    
-    if abs(ll_obj_at_y_j - self.ll_obj_value) <= 1e-4:
+
+    if self.node_sol_is_bilevel_feas:
         found_bilevel_feas_point = True
-        self.node_sol_is_bilevel_feas = True
         self.y_bf = self.y_j
-        
-    elif (self.A @ self.x_j + self.B @ self.y_hat - self.a <= 1e-4).all():
-        # (x_j, y_hat) satisfies UL cnstrs and, hence, is bilevel-feasible
+
+    elif ll_entry['ul_feasible'] and not ll_entry['offered']:
+        # (x_j, y_hat) satisfies the upper-level constraints and, hence, is bilevel feasible; offered once per x
         found_bilevel_feas_point = True
-        self.y_bf = self.y_hat    
-    
-    # in any case we can use refinement procedure to improve y
-    if global_vars.use_refinement_procedure:
-        start_time_ref = time.time()
-        refinement_has_solution, self.y_bf = refinement_procedure(self)
-        global_vars.time_refinement += time.time() - start_time_ref
-        if refinement_has_solution:
-            found_bilevel_feas_point = True
-            
+        ll_entry['offered'] = True
+        self.y_bf = self.y_hat
+
     if found_bilevel_feas_point:
-        # we store the list [x, y, x_bin, y_bin]
-        var_names = []
-        bil_feas_point = []
-        
-        # get x_j and y_bf var_names and values
-        for i in range(self.x_len):
-            var_names.append("x_" + str(i))
-            bil_feas_point.append(int(self.x_bf[i]))
-            
-        for i in range(self.y_len):
-            var_names.append("y_" + str(i))
-            bil_feas_point.append(int(self.y_bf[i]))
-        
-        # get x_bin and y_bin var_names and values    
-        for i in range(self.x_len):
-            # get binary extension of x[i]
-            aux_list_x_bin = [0]*self.number_of_x_binaries[i]
-            if self.x_bf[i] <= -1e-3: # if the number is negative, then the last binary takes the value of 1
-                aux_list_x_bin[-1] = 1
-            k = 1
-            while not bin(int(self.x_bf[i]))[-k] == 'b': # binary extension is something like 0b110 = 6 and reads from right to left
-                if bin(int(self.x_bf[i]))[-k] == '1':
-                    aux_list_x_bin[k-1] = 1
-                elif bin(int(self.x_bf[i]))[-k] == '0':
-                    aux_list_x_bin[k-1] = 0
-                else:
-                    raise Exception("Binary extension went wrong!") 
-                k += 1  
-                
-            for j in range(self.number_of_x_binaries[i]):
-                var_names.append("x_bin_" + str(i) + "_" + str(j))
-                bil_feas_point.append(aux_list_x_bin[j])
-        
-        if not global_vars.use_INGC_only_on_x:        
-            for i in range(self.y_len):
-                # get binary extension of y[i]
-                aux_list_y_bin = [0]*self.number_of_y_binaries[i]
-                if self.y_bf[i] <= -1e-3: # if the number is negative, then the last binary takes the value of 1
-                    aux_list_y_bin[-1] = 1
-                k = 1
-                while not bin(int(self.y_bf[i]))[-k] == 'b': # binary extension is something like 0b110 = 6 and reads from right to left
-                    if bin(int(self.y_bf[i]))[-k] == '1':
-                        aux_list_y_bin[k-1] = 1
-                    elif bin(int(self.y_bf[i]))[-k] == '0':
-                        aux_list_y_bin[k-1] = 0
-                    else:
-                        raise Exception("Binary extension went wrong!") 
-                    k += 1  
-                    
-                for j in range(self.number_of_y_binaries[i]):
-                    var_names.append("y_bin_" + str(i) + "_" + str(j))      
-                    bil_feas_point.append(aux_list_y_bin[j])
-    
-        ##print("BILEVEL_FEASIBLE_POINT = ", var_names, bil_feas_point)
-        # get UL objective of the bilevel-feasible point
-        UL_obj = self.c_x @ self.x_bf + self.c_y @ self.y_bf
-        
-        global_vars.found_new_bil_feas_point = True
-        global_vars.var_names = var_names
-        global_vars.bil_feas_point = bil_feas_point
-        global_vars.bil_feas_UL_obj_val = UL_obj
-        
-    else:
-        global_vars.found_new_bil_feas_point = False
-    
-def solve_LL(self):  
-    if self.get_time() >= self.get_end_time():
-        self.abort()
-        
+        # values of all columns [x, y, x_bin, y_bin]
+        bil_feas_point = [*np.asarray(self.x_bf, dtype=float), *np.asarray(self.y_bf, dtype=float),
+                          *self.x_expansion.bits(self.x_bf).astype(float), *self.y_expansion.bits(self.y_bf).astype(float)]
+
+        UL_obj = float(self.c_x @ self.x_bf + self.c_y @ self.y_bf)
+
+        # keep the best point that has not been posted yet
+        if not global_vars.found_new_bil_feas_point or UL_obj < global_vars.bil_feas_UL_obj_val:
+            global_vars.found_new_bil_feas_point = True
+            global_vars.var_names = list(range(self.number_of_columns))
+            global_vars.bil_feas_point = bil_feas_point
+            global_vars.bil_feas_UL_obj_val = UL_obj
+
+
+def solve_LL(self):
     self.node_sol_is_bilevel_feas = False
-    ll_modify_start_time = time.time()
-    modify_LL_constrs(self)
-    global_vars.ll_modify_time += time.time() - ll_modify_start_time
-    ll_solve_start_time = time.time()
-    #print("solve LL")
-    self.ll.solve(clean_before_solve=True) 
-    #print("LL_solved")
-    global_vars.ll_solve_time += time.time() - ll_solve_start_time
-    #self.ll.export_as_lp("/home/horlaender/Schreibtisch/CPLEX_model/src_HPC/ll.lp")
-    #print(self.ll.solve_details.status)
-    
-    if self.ll.solve_details.status == "integer optimal with unscaled infeasibilities":
-        #print(self.ll.solve_details.status)
-        self.ll.parameters.read.scale = 1
-        self.ll.solve(clean_before_solve=True) 
-        #print(self.ll.solve_details.status)
-        self.ll.parameters.read.scale = 0
-    
-    self.ll_obj_value = self.ll.objective_value
-    
-    self.y_hat = np.zeros(self.y_len)
-    for i in range(self.y_len):
-        self.y_hat[i] = np.round(self.y_ll[i].solution_value)
-    
-    # remove quad cnstr
-    self.ll.remove_constraint("ll_quad_cnstr")
-        
-    store_bilevel_feasible_point(self)
-    
-    return(self.node_sol_is_bilevel_feas, self.y_hat)
+    if self.get_time() >= self.get_end_time():
+        # time limit: abort without a decision
+        self.abort()
+        self.aborted = True
+        self.y_hat = np.array(self.y_j, dtype=float)
+        return (True, self.y_hat)
+
+    key = self.x_j.astype(np.int64).tobytes()
+    ll_entry = self.ll_cache.get(key)
+    if ll_entry is not None:
+        self.ll_cache.move_to_end(key)
+        global_vars.nr_ll_cache_hits += 1
+    else:
+        ll_modify_start_time = time.time()
+        modify_LL_constrs(self)
+        global_vars.ll_modify_time += time.time() - ll_modify_start_time
+        ll_solve_start_time = time.time()
+        solve_with_retry(LOWER_LEVEL, self.ll)
+        status = self.ll.solution.get_status()
+        if status == cpx_cst.CPXMIP_OPTIMAL_INFEAS:
+            # integer optimal with unscaled infeasibilities: solve again with aggressive scaling
+            self.ll.parameters.read.scale.set(1)
+            solve_with_retry(LOWER_LEVEL, self.ll)
+            status = self.ll.solution.get_status()
+            self.ll.parameters.read.scale.set(0)
+        global_vars.ll_solve_time += time.time() - ll_solve_start_time
+        global_vars.nr_ll_solves += 1
+
+        if status not in LL_OPTIMAL_STATUSES:
+            if status in MEMORY_LIMIT_STATUSES:
+                raise MemoryError("CPLEX memory limit in a lower-level solve")
+            if status not in TIME_LIMIT_STATUSES and self.get_time() < self.get_end_time():
+                raise RuntimeError("lower-level problem ended with CPLEX status %d: %s" % (status, self.ll.solution.get_status_string()))
+            # time limit: Phi(x_j) unknown; returning True makes cut_procedure add no cut
+            self.abort()
+            self.aborted = True
+            self.y_hat = np.array(self.y_j, dtype=float)
+            return (True, self.y_hat)
+
+        y_hat = np.round(self.ll.solution.get_values(self.y_ll))
+        phi = ll_objective(self, y_hat)
+        cplex_phi = self.ll.solution.get_objective_value()
+        if abs(cplex_phi - phi) > 1e-6 * max(1.0, abs(phi)):
+            print("LL WARNING: objective of the rounded LL solution differs from cplex' value:", phi, cplex_phi)
+        ll_entry = {'phi': phi, 'y_hat': y_hat,
+                    'ul_feasible': bool(np.all(self.A @ self.x_j + self.B @ y_hat - self.a <= global_vars.EPS_UL_FEAS)),
+                    'offered': False}
+        self.ll_cache[key] = ll_entry
+        if len(self.ll_cache) > global_vars.LL_CACHE_SIZE:
+            self.ll_cache.popitem(last=False)
+
+    self.ll_obj_value = ll_entry['phi']
+    self.y_hat = ll_entry['y_hat'].copy()
+
+    # bilevel-feasibility test (one-sided): f(x_j, y_j) <= Phi(x_j) + EPS_BILEVEL
+    ll_obj_at_y_j = ll_objective(self, self.y_j)
+    if ll_obj_at_y_j <= self.ll_obj_value + global_vars.EPS_BILEVEL:
+        self.node_sol_is_bilevel_feas = True
+        if ll_obj_at_y_j < self.ll_obj_value - global_vars.EPS_BILEVEL:
+            # y_j beats the computed optimum: inexact solve or y_j infeasible for the lower level
+            global_vars.nr_ll_anomalies += 1
+            print("LL ANOMALY: f(x_j, y_j) =", ll_obj_at_y_j, "< Phi(x_j) =", self.ll_obj_value)
+
+    store_bilevel_feasible_point(self, ll_entry)
+
+    return (self.node_sol_is_bilevel_feas, self.y_hat)

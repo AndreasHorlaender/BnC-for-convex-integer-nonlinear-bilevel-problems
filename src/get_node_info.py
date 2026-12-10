@@ -1,38 +1,24 @@
+"""Reads the node solution, the node bounds, and the slack of the quadratic lower-level constraint in a callback."""
 import numpy as np
 import global_vars
 
-def get_node_info(self): 
-    self.node_depth = self.get_current_node_depth()
-    
-    # store values of the node solution (self.x^j, self.y^j)
-    self.x_j = np.zeros(self.x_len)
-    for i in range(self.x_len):
-        self.x_j[i] = np.round(self.get_values("x_" + str(i)))
-    
-    self.y_j = np.zeros(self.y_len)
-    for i in range(self.y_len):
-        self.y_j[i] = np.round(self.get_values("y_" + str(i)))
-    
-    # get node bounds
-    self.x_node_bounds = []
-    for i in range(self.x_len):
-        self.x_node_bounds.append([self.get_lower_bounds("x_" + str(i)), self.get_upper_bounds("x_" + str(i))])
-       
-    self.y_node_bounds = []
-    for i in range(self.y_len):
-        self.y_node_bounds.append([self.get_lower_bounds("y_" + str(i)), self.get_upper_bounds("y_" + str(i))])
-    
-    self.x_bin_node_bounds = []
-    for i in range(self.x_len):
-        self.x_aux = []
-        for j in range(self.number_of_x_binaries[i]):
-            self.x_aux.append([self.get_lower_bounds("x_bin_" + str(i) + "_" + str(j)), self.get_upper_bounds("x_bin_" + str(i) + "_" + str(j))])
-        self.x_bin_node_bounds.append(self.x_aux)
-          
-    if not global_vars.use_INGC_only_on_x:    
-        self.y_bin_node_bounds = []
-        for i in range(self.y_len):
-            self.y_aux = [] 
-            for j in range(self.number_of_y_binaries[i]):
-                self.y_aux.append([self.get_lower_bounds("y_bin_" + str(i) + "_" + str(j)), self.get_upper_bounds("y_bin_" + str(i) + "_" + str(j))])
-            self.y_bin_node_bounds.append(self.y_aux)
+
+def get_node_info(self):
+    # x^j, y^j: rounded values of x and y
+    self.node_values = np.array(self.get_values())
+    self.x_j = np.round(self.node_values[self.x_idx])
+    self.y_j = np.round(self.node_values[self.y_idx])
+
+    # bounds of all columns (x, y, x_bin, y_bin) of the node, only needed for Theta of the subproblems (and the error report)
+    if not global_vars.use_only_INGCs or global_vars.diagnose:
+        self.node_lb = np.array(self.get_lower_bounds())
+        self.node_ub = np.array(self.get_upper_bounds())
+
+    # slack of the quadratic lower-level constraint at the node solution
+    if self.has_quad_cnstr:
+        x = self.node_values[self.x_idx]
+        y = self.node_values[self.y_idx]
+        q = self.quad_row
+        self.quad_slack = float(self.b[q] - self.C[q] @ x - self.D[q] @ y - 0.5 * (y @ self.Q_cnstr @ y))
+    else:
+        self.quad_slack = float('inf')
