@@ -26,12 +26,12 @@ import numpy as np
 import pandas as pd
 
 import ecdf_tikz as ecdf
-import experiments
+import experiment_config
 
-METHODS = experiments.METHODS
+METHODS = experiment_config.METHODS
 DC_METHODS = ["DC_FR", "DC_Scoop"]
-BC_SET, BC_METHOD = next(iter(experiments.EXTERNAL.items()))
-MAIN_SETS = list(experiments.EXPERIMENTS["main"])
+BC_SET, BC_METHOD = next(iter(experiment_config.EXTERNAL.items()))
+MAIN_SETS = list(experiment_config.EXPERIMENTS["main"])
 NAME = {"INGC": "INGC", "DC_FR": "DC+FR", "DC_Scoop": "DC+Scoop", BC_METHOD: BC_METHOD}
 SET_NAME = {"QBMKP": r"\textsf{QBMKP}", "QBMKP_50_50": r"\textsf{QBMKP\_50/50}", "Denegre": r"\textsf{Denegre}",
             "XU": r"\textsf{XU}"}
@@ -78,18 +78,18 @@ def complete(d, names, method, tag, time_limit):
 def read_csv(path, instance_set):
     """A result csv; the instance names of QBMKP_50_50 carry the suffix _50_50 there, which is removed."""
     d = pd.read_csv(path, sep=";")
-    if experiments.SETS[instance_set]["fifty"]:
+    if experiment_config.SETS[instance_set]["fifty"]:
         d["name"] = d.name.str.replace("_50_50$", "", regex=True)
     return d
 
 
 def read_runs(results, instance_set, method, time_limit):
-    path = os.path.join(results, experiments.csv_name(instance_set, method))
+    path = os.path.join(results, experiment_config.csv_name(instance_set, method))
     if os.path.exists(path):
         d = read_csv(path, instance_set)
     else:
         d = pd.DataFrame({"name": []})  # every run counts as missing
-    return complete(d, experiments.instances(instance_set), method, f"{instance_set}/{method}", time_limit)
+    return complete(d, experiment_config.instances(instance_set), method, f"{instance_set}/{method}", time_limit)
 
 
 def read_bc_best(path, names, time_limit):
@@ -109,8 +109,8 @@ def read_bc_best(path, names, time_limit):
 
 def bc_best_path(results):
     """BC-Best is not run by run_experiments.py: use results/ if the file is there, else the shipped one."""
-    name = experiments.csv_name(BC_SET, BC_METHOD)
-    for folder in (results, os.path.join(experiments.ROOT, "results_paper")):
+    name = experiment_config.csv_name(BC_SET, BC_METHOD)
+    for folder in (results, os.path.join(experiment_config.ROOT, "results_paper")):
         if os.path.exists(os.path.join(folder, name)):
             return os.path.join(folder, name)
     return os.path.join(results, name)
@@ -295,7 +295,7 @@ def table_depth(path, results, info):
     rows = []
     for s, d in info.items():
         solved = d["solved"]["DC_Scoop"].name
-        file = os.path.join(results, experiments.csv_name(s, "DC_Scoop").replace(".csv", "_DC_depth_list.csv"))
+        file = os.path.join(results, experiment_config.csv_name(s, "DC_Scoop").replace(".csv", "_DC_depth_list.csv"))
         if not os.path.exists(file):
             warn(f"{file} not found, depth table incomplete")
             counts = [np.nan] * 6
@@ -593,8 +593,8 @@ def compile_report(out):
 # ------------------------------------------------------------------ main
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--results", default=os.path.join(experiments.ROOT, "results"), help="folder of the result csvs")
-    parser.add_argument("--out", default=os.path.join(experiments.ROOT, "report"), help="output folder")
+    parser.add_argument("--results", default=os.path.join(experiment_config.ROOT, "results"), help="folder of the result csvs")
+    parser.add_argument("--out", default=os.path.join(experiment_config.ROOT, "report"), help="output folder")
     parser.add_argument("--time-limit", type=float, default=7200, help="seconds of the runs (paper: 7200)")
     args = parser.parse_args()
     tl = args.time_limit
@@ -636,7 +636,7 @@ def main():
     path = bc_best_path(args.results)
     if os.path.exists(path):
         bc_methods = [BC_METHOD] + DC_METHODS
-        runs = pd.concat([read_bc_best(path, experiments.instances(BC_SET), tl)] +
+        runs = pd.concat([read_bc_best(path, experiment_config.instances(BC_SET), tl)] +
                          [read_runs(args.results, BC_SET, m, tl) for m in DC_METHODS], ignore_index=True)
         sel = sels[BC_SET] = select_instances(runs, bc_methods)
         names = presented(sel)

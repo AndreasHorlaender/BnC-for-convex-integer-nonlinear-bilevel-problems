@@ -75,7 +75,7 @@ A single run is `python src/main.py <instance> <method> [--no-quad] [--50-50] [-
 | `results_paper/` | the results of the paper: `<set>_<method>.csv` and `<set>_<method>_DC_depth_list.csv` (number of disjunctive cuts per depth of the search tree) |
 | `results/`, `report/` | empty; output of `run_experiments.py` and `make_report.py` |
 
-Top level: `experiments.py` (sets and methods), `run_experiments.py`, `make_report.py`, `ecdf_tikz.py` (ECDF figures).
+Top level: `experiment_config.py` (sets and methods), `run_experiments.py`, `make_report.py`, `ecdf_tikz.py` (ECDF figures).
 
 Entry point of a run: `src/main.py`; the disjunctive cuts are generated in `src/use_DC.py`, the integer no-good cuts in `src/use_INGC.py`, the tolerances are in `src/global_vars.py`.
 Fixed settings of all runs: lower level solved exactly, depth-first search, presolve and heuristics off, one thread, default solver tolerances except those in `global_vars.py`.

@@ -1,4 +1,4 @@
-"""Runs the experiments of the paper (experiments.py) and writes one csv per instance set and method to results/,
+"""Runs the experiments of the paper (experiment_config.py) and writes one csv per instance set and method to results/,
 named <set>_<method>.csv (plus <set>_<method>_DC_depth_list.csv with the depths of the disjunctive cuts).
 A run is one call of src/main.py. Finished runs are skipped, so an interrupted command can be restarted.
 
@@ -20,9 +20,9 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-import experiments
+import experiment_config
 
-MAIN = os.path.join(experiments.ROOT, "src", "main.py")
+MAIN = os.path.join(experiment_config.ROOT, "src", "main.py")
 lock = threading.Lock()
 stop = threading.Event()  # set on Ctrl-C or SIGTERM: runs in progress are killed and not stored
 running = set()
@@ -54,13 +54,13 @@ def store_row(path, row):
 
 
 def command(instance_set, method, instance, args, prefix):
-    options = experiments.SETS[instance_set]
+    options = experiment_config.SETS[instance_set]
     cmd = [sys.executable, MAIN, instance, method, "--time-limit", str(args.time_limit)] + ["--out", prefix] * bool(prefix)
     return cmd + ["--no-quad"] * (not options["quad"]) + ["--50-50"] * options["fifty"]
 
 
 def run(instance_set, method, instance, args):
-    path = os.path.join(args.out, experiments.csv_name(instance_set, method))
+    path = os.path.join(args.out, experiment_config.csv_name(instance_set, method))
     with tempfile.TemporaryDirectory() as tmp:
         prefix = os.path.join(tmp, "run")
         with lock:
@@ -83,7 +83,7 @@ def run(instance_set, method, instance, args):
         row = rows[0]
     else:  # no row: killed by the operating system (SIGKILL, typically the memory limit) or crashed
         status = "oom" if proc.returncode == -9 else "crash"
-        row = {"name": experiments.row_name(instance_set, instance), "objective value": status, "status": status, "method": method}
+        row = {"name": experiment_config.row_name(instance_set, instance), "objective value": status, "status": status, "method": method}
         print(f"  {instance} {method}: no result (exit code {proc.returncode}), stored as {status}", flush=True)
         print("    " + "\n    ".join(stderr.strip().splitlines()[-5:]), flush=True)
     store_row(path, row)
@@ -94,18 +94,18 @@ def run(instance_set, method, instance, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--experiment", nargs="+", choices=list(experiments.EXPERIMENTS), help="default: all")
+    parser.add_argument("--experiment", nargs="+", choices=list(experiment_config.EXPERIMENTS), help="default: all")
     parser.add_argument("--instances", type=int, help="only the first N instances of each set")
     parser.add_argument("--time-limit", type=int, default=7200, help="seconds per run (paper: 7200)")
     parser.add_argument("--jobs", type=int, default=1, help="runs in parallel (paper: one run per core)")
-    parser.add_argument("--out", default=os.path.join(experiments.ROOT, "results"))
+    parser.add_argument("--out", default=os.path.join(experiment_config.ROOT, "results"))
     parser.add_argument("--dry-run", action="store_true", help="only list the numbered runs")
     parser.add_argument("--redo", nargs="+", metavar="STATUS", help="also repeat finished runs with these statuses (e.g. oom)")
     parser.add_argument("--task", type=int, help="only run number K of the list (for cluster arrays), regardless of finished runs")
     args = parser.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
-    all_runs = [(s, m, n) for s, m in experiments.runs(args.experiment) for n in experiments.instances(s)[: args.instances]]
+    all_runs = [(s, m, n) for s, m in experiment_config.runs(args.experiment) for n in experiment_config.instances(s)[: args.instances]]
     if args.task is not None:
         if not 0 <= args.task < len(all_runs):
             sys.exit(f"--task {args.task}: there are only {len(all_runs)} runs")
@@ -113,10 +113,10 @@ def main():
     else:
         done = {}
         for s, m, _ in all_runs:
-            path = os.path.join(args.out, experiments.csv_name(s, m))
+            path = os.path.join(args.out, experiment_config.csv_name(s, m))
             done[path] = done.get(path) or {r["name"] for r in read_rows(path) if r.get("status") not in (args.redo or ())}
         todo = [(i, (s, m, n)) for i, (s, m, n) in enumerate(all_runs)
-                if experiments.row_name(s, n) not in done[os.path.join(args.out, experiments.csv_name(s, m))]]
+                if experiment_config.row_name(s, n) not in done[os.path.join(args.out, experiment_config.csv_name(s, m))]]
     print(f"{len(todo)} runs to do, results in {args.out}")
     if args.dry_run:
         for i, (instance_set, method, n) in todo:
