@@ -32,6 +32,7 @@ METHODS = experiment_config.METHODS
 DC_METHODS = ["DC_FR", "DC_Scoop"]
 BC_SET, BC_METHOD = next(iter(experiment_config.EXTERNAL.items()))
 MAIN_SETS = list(experiment_config.EXPERIMENTS["main"])
+QUICK_TEST = False  # time limit other than 7200 s: read the <set>_<method>_quick_test.csv files
 NAME = {"INGC": "INGC", "DC_FR": "DC+FR", "DC_Scoop": "DC+Scoop", BC_METHOD: BC_METHOD}
 SET_NAME = {"QBMKP": r"\textsf{QBMKP}", "QBMKP_50_50": r"\textsf{QBMKP\_50/50}", "Denegre": r"\textsf{Denegre}",
             "XU": r"\textsf{XU}"}
@@ -84,7 +85,7 @@ def read_csv(path, instance_set):
 
 
 def read_runs(results, instance_set, method, time_limit):
-    path = os.path.join(results, experiment_config.csv_name(instance_set, method))
+    path = os.path.join(results, experiment_config.csv_name(instance_set, method, QUICK_TEST))
     if os.path.exists(path):
         d = read_csv(path, instance_set)
     else:
@@ -295,7 +296,7 @@ def table_depth(path, results, info):
     rows = []
     for s, d in info.items():
         solved = d["solved"]["DC_Scoop"].name
-        file = os.path.join(results, experiment_config.csv_name(s, "DC_Scoop").replace(".csv", "_DC_depth_list.csv"))
+        file = os.path.join(results, experiment_config.csv_name(s, "DC_Scoop", QUICK_TEST).replace(".csv", "_DC_depth_list.csv"))
         if not os.path.exists(file):
             warn(f"{file} not found, depth table incomplete")
             counts = [np.nan] * 6
@@ -595,9 +596,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--results", default=os.path.join(experiment_config.ROOT, "results"), help="folder of the result csvs")
     parser.add_argument("--out", default=os.path.join(experiment_config.ROOT, "report"), help="output folder")
-    parser.add_argument("--time-limit", type=float, default=7200, help="seconds of the runs (paper: 7200)")
+    parser.add_argument("--time-limit", type=float, default=7200, help="seconds of the runs (paper: 7200; any other value reads the *_quick_test.csv files)")
     args = parser.parse_args()
     tl = args.time_limit
+    global QUICK_TEST
+    QUICK_TEST = tl != 7200
     fig_dir, tab_dir = os.path.join(args.out, "figures"), os.path.join(args.out, "tables")
     os.makedirs(fig_dir, exist_ok=True)
     os.makedirs(tab_dir, exist_ok=True)

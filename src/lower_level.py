@@ -117,9 +117,10 @@ def solve_LL(self):
     if ll_obj_at_y_j <= self.ll_obj_value + global_vars.EPS_BILEVEL:
         self.node_sol_is_bilevel_feas = True
         if ll_obj_at_y_j < self.ll_obj_value - global_vars.EPS_BILEVEL:
-            # y_j beats the computed optimum: inexact solve or y_j infeasible for the lower level
+            # y_j beats the computed optimum: inexact solve or y_j infeasible for the lower level.
+            # The node is not accepted; the run stops with an error (never happened in the reported runs).
             global_vars.nr_ll_anomalies += 1
-            print("LL ANOMALY: f(x_j, y_j) =", ll_obj_at_y_j, "< Phi(x_j) =", self.ll_obj_value)
+            raise RuntimeError(f"LL ANOMALY: f(x_j, y_j) = {ll_obj_at_y_j} < Phi(x_j) = {self.ll_obj_value}")
 
     store_bilevel_feasible_point(self, ll_entry)
 

@@ -41,5 +41,6 @@ def runs(selected=None):
             for s, methods in sets.items() for m in methods]
 
 
-def csv_name(instance_set, method):
-    return f"{instance_set}_{method}.csv"
+def csv_name(instance_set, method, quick_test=False):
+    """Name of the result csv; shortened runs (quick tests) are stored apart from the full study."""
+    return f"{instance_set}_{method}{'_quick_test' * quick_test}.csv"

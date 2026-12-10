@@ -35,8 +35,8 @@ The paper's runs used CPLEX 22.2.0.0, Gurobi 14.0.0, Python 3.14.7, one core, up
 python run_experiments.py --experiment main --instances 1 --time-limit 30 && python make_report.py --time-limit 30
 ```
 
-This runs the first instance of each of the four sets with all three methods (12 runs) into `results/` and builds the report from them (many missing-run warnings are expected).
-Check the columns `objective value` and `status` of the csv files in `results/`. Expected: `Denegre` is `optimal` with objective -340 and `XU` with -80 for all three methods. On the first instance of `QBMKP` and of `QBMKP_50_50` (both with optimum 2965) `DC_FR` should be `optimal`, while `INGC` and `DC_Scoop` take more than 30 s and end with `time_limit`. A `gurobi_error` instead points to the Gurobi license (Section 2).
+This runs the first instance of each of the four sets with all three methods (12 runs) into `results/<set>_<method>_quick_test.csv` and builds the report from them (many missing-run warnings are expected). Runs with `--instances` or a time limit other than 7200 s always go to `*_quick_test.csv`, so they never count as finished runs of the full study.
+Check the columns `objective value` and `status` of these csv files. Expected: `Denegre` is `optimal` with objective -340 and `XU` with -80 for all three methods. On the first instance of `QBMKP` and of `QBMKP_50_50` (both with optimum 2965) `DC_FR` should be `optimal`, while `INGC` and `DC_Scoop` take more than 30 s and end with `time_limit`. A `gurobi_error` instead points to the Gurobi license (Section 2).
 
 ## 4. Run the full study
 
@@ -52,7 +52,7 @@ Finished runs are skipped, so a stopped command can be restarted. A run that end
 |---|---|
 | `--experiment main bc_best` | only some experiments |
 | `--instances N` | only the first N instances of each set |
-| `--time-limit S` | seconds per run (paper: 7200); give `make_report.py` the same value |
+| `--time-limit S` | seconds per run (paper: 7200); give `make_report.py` the same value (any value but 7200 reads the `*_quick_test.csv` files) |
 | `--jobs N` | N runs in parallel (default 1) |
 | `--out DIR` | result folder (default `results/`) |
 | `--dry-run` | print the numbered runs and stop |

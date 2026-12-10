@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import experiment_config
 
+TIME_LIMIT = 7200  # seconds per run in the paper
 MAIN = os.path.join(experiment_config.ROOT, "src", "main.py")
 lock = threading.Lock()
 stop = threading.Event()  # set on Ctrl-C or SIGTERM: runs in progress are killed and not stored
@@ -60,7 +61,7 @@ def command(instance_set, method, instance, args, prefix):
 
 
 def run(instance_set, method, instance, args):
-    path = os.path.join(args.out, experiment_config.csv_name(instance_set, method))
+    path = os.path.join(args.out, experiment_config.csv_name(instance_set, method, args.quick_test))
     with tempfile.TemporaryDirectory() as tmp:
         prefix = os.path.join(tmp, "run")
         with lock:
@@ -96,13 +97,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--experiment", nargs="+", choices=list(experiment_config.EXPERIMENTS), help="default: all")
     parser.add_argument("--instances", type=int, help="only the first N instances of each set")
-    parser.add_argument("--time-limit", type=int, default=7200, help="seconds per run (paper: 7200)")
+    parser.add_argument("--time-limit", type=int, default=TIME_LIMIT, help="seconds per run (paper: 7200)")
     parser.add_argument("--jobs", type=int, default=1, help="runs in parallel (paper: one run per core)")
     parser.add_argument("--out", default=os.path.join(experiment_config.ROOT, "results"))
     parser.add_argument("--dry-run", action="store_true", help="only list the numbered runs")
     parser.add_argument("--redo", nargs="+", metavar="STATUS", help="also repeat finished runs with these statuses (e.g. oom)")
     parser.add_argument("--task", type=int, help="only run number K of the list (for cluster arrays), regardless of finished runs")
     args = parser.parse_args()
+    # runs with fewer instances or another time limit than the paper go to <set>_<method>_quick_test.csv,
+    # so that they never count as finished runs of the full study
+    args.quick_test = args.instances is not None or args.time_limit != TIME_LIMIT
 
     os.makedirs(args.out, exist_ok=True)
     all_runs = [(s, m, n) for s, m in experiment_config.runs(args.experiment) for n in experiment_config.instances(s)[: args.instances]]
@@ -113,10 +117,10 @@ def main():
     else:
         done = {}
         for s, m, _ in all_runs:
-            path = os.path.join(args.out, experiment_config.csv_name(s, m))
+            path = os.path.join(args.out, experiment_config.csv_name(s, m, args.quick_test))
             done[path] = done.get(path) or {r["name"] for r in read_rows(path) if r.get("status") not in (args.redo or ())}
         todo = [(i, (s, m, n)) for i, (s, m, n) in enumerate(all_runs)
-                if experiment_config.row_name(s, n) not in done[os.path.join(args.out, experiment_config.csv_name(s, m))]]
+                if experiment_config.row_name(s, n) not in done[os.path.join(args.out, experiment_config.csv_name(s, m, args.quick_test))]]
     print(f"{len(todo)} runs to do, results in {args.out}")
     if args.dry_run:
         for i, (instance_set, method, n) in todo:
